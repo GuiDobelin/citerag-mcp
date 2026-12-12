@@ -12,7 +12,6 @@ from citerag_mcp.client import (  # noqa: E402
     Settings,
     format_answer,
 )
-from citerag_mcp.server import build_server  # noqa: E402
 
 __all__ = [
     "Answer",
@@ -25,3 +24,12 @@ __all__ = [
     "build_server",
     "format_answer",
 ]
+
+
+def __getattr__(name: str):
+    # Imported lazily so that using only the HTTP client does not load the MCP SDK.
+    if name == "build_server":
+        from citerag_mcp.server import build_server
+
+        return build_server
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

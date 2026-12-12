@@ -90,3 +90,24 @@ def test_serves_over_stdio_with_the_chosen_tools(monkeypatch):
     monkeypatch.setattr(cli, "build_server", fake_build)
     assert main(["--read-only", "--allow-delete"]) == 0
     assert seen == {"transport": "stdio", "allow_ingest": False, "allow_delete": True}
+
+
+def test_ctrl_c_exits_quietly(monkeypatch):
+    use_transport(monkeypatch, citerag)
+
+    class InterruptedServer:
+        def run(self, transport):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "build_server", lambda client, **options: InterruptedServer())
+    assert main([]) == 130
+
+
+def test_client_import_does_not_load_the_mcp_sdk():
+    import subprocess
+    import sys
+
+    code = "import sys, citerag_mcp; citerag_mcp.CiteragClient; print('mcp' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"
+    assert callable(citerag_mcp.build_server)

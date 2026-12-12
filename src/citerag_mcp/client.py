@@ -32,6 +32,10 @@ class CiteragError(Exception):
         self.status_code = status_code
 
 
+class CiteragTimeout(CiteragError):
+    """citerag did not answer in time; the request may still complete on the server."""
+
+
 class Citation(BaseModel):
     chunk_id: str
     doc_id: str
@@ -177,7 +181,7 @@ class CiteragClient:
         try:
             response = self._http.request(method, path, **kwargs)
         except httpx.TimeoutException:
-            raise CiteragError(
+            raise CiteragTimeout(
                 f"citerag at {self.settings.url} did not answer within "
                 f"{self.settings.timeout:g} s (raise CITERAG_TIMEOUT if answers are slow)"
             ) from None

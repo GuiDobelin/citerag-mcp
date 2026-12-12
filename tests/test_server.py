@@ -2,6 +2,7 @@ import asyncio
 import json
 
 import httpx
+import mcp.server.mcpserver.server as mcp_server_module
 from mcp import Client
 
 from citerag_mcp.client import CiteragClient, Settings
@@ -144,7 +145,35 @@ def test_list_documents_is_structured():
     server, _ = make_server()
     result = call(server, "list_documents")
     assert not result.is_error
-    assert result.structured_content == {"result": DOCS}
+    assert result.structured_content == {"documents": DOCS, "total": 1}
+    assert len(result.content) == 1
+
+
+def test_an_empty_index_still_returns_content():
+    client = CiteragClient(
+        Settings(), transport=httpx.MockTransport(lambda request: httpx.Response(200, json=[]))
+    )
+    result = call(build_server(client), "list_documents")
+    assert result.structured_content == {"documents": [], "total": 0}
+    assert '"total":0' in text(result).replace(" ", "")
+
+
+def test_ingest_timeout_says_indexing_may_still_finish():
+    def handler(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    client = CiteragClient(Settings(timeout=1), transport=httpx.MockTransport(handler))
+    result = call(build_server(client), "ingest_url", {"url": "https://x.io/big.pdf"})
+    assert result.is_error
+    assert "call list_documents before trying again" in text(result)
+
+
+def test_server_does_not_log_at_info(monkeypatch):
+    # At INFO, httpx would log a line for every request the tools make.
+    levels = []
+    monkeypatch.setattr(mcp_server_module, "configure_logging", levels.append)
+    make_server()
+    assert levels == ["WARNING"]
 
 
 def test_ingest_url():
