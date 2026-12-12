@@ -64,15 +64,39 @@ def test_settings_rejects_bad_timeouts(timeout):
         Settings.from_env({"CITERAG_TIMEOUT": timeout})
 
 
-@pytest.mark.parametrize("url", ["localhost:8000", "ftp://host", "http://", "not a url"])
-def test_settings_rejects_non_http_urls(url):
-    with pytest.raises(ValueError, match="http"):
+@pytest.mark.parametrize(
+    "url", ["localhost:8000", "ftp://host", "http://", "not a url", "http://h/?a=1", "http://h/#x"]
+)
+def test_settings_rejects_bad_urls(url):
+    with pytest.raises(ValueError, match="citerag URL"):
         Settings(url=url)
 
 
 def test_settings_rejects_credentials_in_the_url():
     with pytest.raises(ValueError, match="CITERAG_API_KEY"):
         Settings(url="http://user:secret@localhost:8000")
+
+
+@pytest.mark.parametrize(
+    ("url", "key", "expected"),
+    [
+        ("http://rag.example.com", "k", True),
+        ("https://rag.example.com", "k", False),
+        ("http://rag.example.com", None, False),
+        ("http://localhost:8000", "k", False),
+        ("http://127.0.0.1:8000", "k", False),
+        ("http://[::1]:8000", "k", False),
+        ("http://citerag.localhost", "k", False),
+    ],
+)
+def test_key_in_cleartext(url, key, expected):
+    assert Settings(url=url, api_key=key).key_in_cleartext is expected
+
+
+def test_client_warns_about_a_cleartext_key(caplog):
+    make_client(respond(body=[]), url="http://rag.example.com", api_key="secret-key")
+    assert "unencrypted" in caplog.text
+    assert "secret-key" not in caplog.text
 
 
 def test_settings_repr_hides_the_key():
@@ -164,7 +188,19 @@ def test_delete_document_escapes_the_id():
         return httpx.Response(204)
 
     assert make_client(handler).delete_document("a/../b c") is None
-    assert seen["raw_path"] == b"/documents/a%2F..%2Fb%20c"
+    assert seen["raw_path"] == b"/documents/a%2F%2E%2E%2Fb%20c"
+
+
+@pytest.mark.parametrize("doc_id", [".", ".."])
+def test_delete_document_does_not_resolve_dot_segments(doc_id):
+    seen = {}
+
+    def handler(request):
+        seen["raw_path"] = request.url.raw_path
+        return httpx.Response(204)
+
+    make_client(handler, url="http://proxy/citerag").delete_document(doc_id)
+    assert seen["raw_path"] == b"/citerag/documents/" + doc_id.replace(".", "%2E").encode()
 
 
 def test_delete_document_rejects_an_empty_id():
@@ -185,7 +221,18 @@ def test_unauthorized_explains_the_api_key():
 
 def test_delete_of_an_unknown_document():
     with pytest.raises(CiteragError, match="No document with that id"):
-        make_client(respond(404, {"detail": "Not Found"})).delete_document("nope")
+        make_client(respond(404, {"detail": "Document not found."})).delete_document("nope")
+
+
+def test_missing_route_is_not_reported_as_an_unknown_document():
+    with pytest.raises(CiteragError, match=r"HTTP 404: Not Found$"):
+        make_client(respond(404, {"detail": "Not Found"})).delete_document("abc")
+
+
+def test_redirect_points_at_the_new_address():
+    client = make_client(respond(301, headers={"Location": "https://rag.example.com/documents"}))
+    with pytest.raises(CiteragError, match="redirecting to https://rag.example.com/documents"):
+        client.list_documents()
 
 
 def test_detail_is_included():

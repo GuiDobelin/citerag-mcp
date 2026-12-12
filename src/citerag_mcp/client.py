@@ -6,6 +6,7 @@ with a message that is safe to show to a model or a user: it never contains the 
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -14,6 +15,8 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 from pydantic import BaseModel, TypeAdapter, ValidationError
+
+log = logging.getLogger(__name__)
 
 DEFAULT_URL = "http://localhost:8000"
 DEFAULT_TIMEOUT = 120.0
@@ -63,8 +66,19 @@ class Settings:
             raise ValueError(f"citerag URL must be an http(s) URL, got {self.url!r}")
         if parts.username or parts.password:
             raise ValueError("Put the API key in CITERAG_API_KEY, not in the URL")
+        if parts.query or parts.fragment:
+            raise ValueError(f"citerag URL must not have a query or fragment, got {self.url!r}")
         if not self.timeout > 0 or self.timeout == float("inf"):
             raise ValueError(f"timeout must be a positive number of seconds, got {self.timeout}")
+
+    @property
+    def key_in_cleartext(self) -> bool:
+        """True when an API key would travel over plain http to a host other than this machine."""
+        parts = urlsplit(self.url)
+        local = parts.hostname in ("localhost", "127.0.0.1", "::1") or (
+            parts.hostname or ""
+        ).endswith(".localhost")
+        return bool(self.api_key) and parts.scheme == "http" and not local
 
     def __repr__(self) -> str:
         key = "set" if self.api_key else None
@@ -93,6 +107,11 @@ class CiteragClient:
         self, settings: Settings | None = None, *, transport: httpx.BaseTransport | None = None
     ) -> None:
         self.settings = settings or Settings()
+        if self.settings.key_in_cleartext:
+            log.warning(
+                "CITERAG_URL is plain http to a remote host: the API key is sent unencrypted. "
+                "Use https."
+            )
         headers = {"Accept": "application/json"}
         if self.settings.api_key:
             headers["Authorization"] = f"Bearer {self.settings.api_key}"
@@ -102,8 +121,6 @@ class CiteragClient:
             headers=headers,
             timeout=self.settings.timeout,
             transport=transport,
-            # Proxy settings from the environment would silently reroute a local server.
-            trust_env=False,
         )
 
     def close(self) -> None:
@@ -153,7 +170,8 @@ class CiteragClient:
         """`DELETE /documents/{doc_id}`: remove a document and its chunks."""
         if not doc_id.strip():
             raise CiteragError("doc_id must not be empty")
-        self._request("DELETE", "documents/" + quote(doc_id, safe=""))
+        # quote() leaves "." alone, and "." or ".." as a path segment would be resolved away.
+        self._request("DELETE", "documents/" + quote(doc_id, safe="").replace(".", "%2E"))
 
     def _request(self, method: str, path: str, **kwargs: Any) -> Any:
         try:
@@ -196,8 +214,14 @@ def _error_message(response: httpx.Response) -> str:
     detail = _detail(response)
     if status == 401:
         return "citerag rejected the request: set CITERAG_API_KEY to a valid key for this server"
-    if status == 404 and response.request.method == "DELETE":
+    if status == 404 and detail == "Document not found.":
         return "No document with that id (list_documents shows the ids)"
+    if response.is_redirect:
+        location = response.headers.get("Location", "")
+        return (
+            f"citerag answered HTTP {status} redirecting to {location or 'another address'}: "
+            "set CITERAG_URL to the final address (https?)"
+        )
     message = f"citerag returned HTTP {status}"
     if detail:
         message += f": {detail}"
