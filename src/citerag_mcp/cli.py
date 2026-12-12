@@ -73,7 +73,10 @@ def main(argv: list[str] | None = None) -> int:
         server = build_server(
             client, allow_ingest=not args.read_only, allow_delete=args.allow_delete
         )
-        server.run("stdio")
+        try:
+            server.run("stdio")
+        except KeyboardInterrupt:
+            return 130
     return 0
 
 
